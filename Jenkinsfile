@@ -42,7 +42,6 @@ pipeline {
         choice(
             name: 'DEPLOY_TARGET',
             choices: ['auto', 'none', 'dev', 'dev-and-prod'],
-            defaultValue: 'auto',
             description: 'auto: deploy dev+prod on main only if Ansible is installed | none: CI + Docker Push only'
         )
     }
@@ -191,7 +190,7 @@ pipeline {
                 anyOf {
                     expression { return params.DEPLOY_TARGET in ['dev', 'dev-and-prod'] }
                     allOf {
-                        expression { return params.DEPLOY_TARGET == 'auto' }
+                        expression { return (params.DEPLOY_TARGET ?: 'auto') == 'auto' }
                         environment name: 'IS_MAIN_BRANCH', value: 'true'
                         environment name: 'HAS_ANSIBLE', value: 'true'
                     }
@@ -223,7 +222,7 @@ pipeline {
                 anyOf {
                     expression { return params.DEPLOY_TARGET == 'dev-and-prod' }
                     allOf {
-                        expression { return params.DEPLOY_TARGET == 'auto' }
+                        expression { return (params.DEPLOY_TARGET ?: 'auto') == 'auto' }
                         environment name: 'IS_MAIN_BRANCH', value: 'true'
                         environment name: 'HAS_ANSIBLE', value: 'true'
                     }
@@ -245,7 +244,7 @@ pipeline {
                 anyOf {
                     expression { return params.DEPLOY_TARGET == 'dev-and-prod' }
                     allOf {
-                        expression { return params.DEPLOY_TARGET == 'auto' }
+                        expression { return (params.DEPLOY_TARGET ?: 'auto') == 'auto' }
                         environment name: 'IS_MAIN_BRANCH', value: 'true'
                         environment name: 'HAS_ANSIBLE', value: 'true'
                     }
