@@ -29,10 +29,14 @@ spec:
     spec:
       securityContext:
         fsGroup: 10001
+        # Disable ASLR via setarch -R to avoid SQLPAL EINVAL (errno 22) startup assertions on Linux 7.0 kernels.
+        seccompProfile:
+          type: Unconfined
       terminationGracePeriodSeconds: 60
       containers:
         - name: sqlserver
           image: mcr.microsoft.com/mssql/server:2022-latest
+          command: ["setarch", "x86_64", "-R", "/opt/mssql/bin/sqlservr"]
           ports:
             - containerPort: 1433
           env:
