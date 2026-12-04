@@ -29,5 +29,5 @@ artifacts/
 .env
 *.env
 docker-compose*.yml
-Dockerfile
+**/Dockerfile
 .dockerignore

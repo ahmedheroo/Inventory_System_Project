@@ -140,12 +140,18 @@ docker compose up -d --build
 docker compose ps              # two infrastructure containers + six apps, all healthy
 ```
 
-The six apps are built from one [Dockerfile](../Dockerfile): which project to publish is the only thing
-that differs between them, so that is a build argument rather than six copies of the same twenty
-instructions. The build context is the repository root, because every app references projects outside
-its own folder; and the source copy and the solution-wide `dotnet restore` sit deliberately *above* the
-`PROJECT` argument, so both layers are identical for all six images and are built once per
-`docker compose build`.
+Each app has its own `Dockerfile` next to its project (`src/Services/<Svc>/<Svc>.Api/Dockerfile`,
+`src/Inventory.Web/Dockerfile`). The build context is still the repository root, because every service
+references projects outside its own folder (`src/BuildingBlocks/*`, its sibling layers). Each file copies
+only the `.csproj` files it depends on, restores, then copies only those projects' sources — so an edit to
+one service does not invalidate the restore or build layers of the others. To build one image by hand:
+
+```bash
+docker build -f src/Services/Product/Product.Api/Dockerfile -t inventory-product-api .
+```
+
+When you add a `ProjectReference` to an app, add the referenced project's `.csproj` and source folder to
+that app's `Dockerfile` too, or the container build will fail to restore.
 
 | App | Container | Host port | Waited for before it starts |
 | --- | --------- | --------- | --------------------------- |

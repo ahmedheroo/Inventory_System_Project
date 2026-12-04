@@ -47,8 +47,7 @@ services:
   product-api:
     build:
       context: .
-      args:
-        PROJECT: src/Services/Product/Product.Api/Product.Api.csproj
+      dockerfile: src/Services/Product/Product.Api/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-product-api:${IMAGE_TAG:-1.0.0}
     container_name: inventory-product-api
     environment:
@@ -67,8 +66,7 @@ services:
   identity-api:
     build:
       context: .
-      args:
-        PROJECT: src/Services/Identity/Identity.Api/Identity.Api.csproj
+      dockerfile: src/Services/Identity/Identity.Api/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-identity-api:${IMAGE_TAG:-1.0.0}
     container_name: inventory-identity-api
     environment:
@@ -89,8 +87,7 @@ services:
   inventory-api:
     build:
       context: .
-      args:
-        PROJECT: src/Services/Inventory/Inventory.Api/Inventory.Api.csproj
+      dockerfile: src/Services/Inventory/Inventory.Api/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-inventory-api:${IMAGE_TAG:-1.0.0}
     container_name: inventory-inventory-api
     environment:
@@ -119,8 +116,7 @@ services:
   alert-api:
     build:
       context: .
-      args:
-        PROJECT: src/Services/Alert/Alert.Api/Alert.Api.csproj
+      dockerfile: src/Services/Alert/Alert.Api/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-alert-api:${IMAGE_TAG:-1.0.0}
     container_name: inventory-alert-api
     environment:
@@ -146,8 +142,7 @@ services:
   reporting-api:
     build:
       context: .
-      args:
-        PROJECT: src/Services/Reporting/Reporting.Api/Reporting.Api.csproj
+      dockerfile: src/Services/Reporting/Reporting.Api/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-reporting-api:${IMAGE_TAG:-1.0.0}
     container_name: inventory-reporting-api
     environment:
@@ -178,8 +173,7 @@ services:
   console:
     build:
       context: .
-      args:
-        PROJECT: src/Inventory.Web/Inventory.Web.csproj
+      dockerfile: src/Inventory.Web/Dockerfile
     image: ${DOCKERHUB_USERNAME}/inventory-console:${IMAGE_TAG:-1.0.0}
     container_name: inventory-console
     environment:

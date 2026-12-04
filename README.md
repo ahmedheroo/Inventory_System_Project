@@ -18,15 +18,14 @@
 1. [Project Name](#1-project-name)
 2. [Project Idea](#2-project-idea)
 3. [Instructor](#3-instructor)
-4. [Team Members](#4-team-members)
-5. [Roles & Responsibilities](#5-roles--responsibilities)
-6. [Work Plan](#6-work-plan)
-7. [Key Performance Indicators (KPIs)](#7-key-performance-indicators-kpis)
-8. [Project Files & Deliverables](#8-project-files--deliverables)
-9. [System Architecture & DevOps Pipeline](#9-system-architecture--devops-pipeline)
-10. [Full Technology Stack](#10-full-technology-stack)
-11. [Getting Started (Docker, Kubernetes & Local .NET)](#11-getting-started-docker-kubernetes--local-net)
-12. [API Reference & Default Credentials](#12-api-reference--default-credentials)
+5. [Roles & Responsibilities](#4-roles--responsibilities)
+6. [Work Plan](#5-work-plan)
+7. [Key Performance Indicators (KPIs)](#6-key-performance-indicators-kpis)
+8. [Project Files & Deliverables](#7-project-files--deliverables)
+9. [System Architecture & DevOps Pipeline](#8-system-architecture--devops-pipeline)
+10. [Full Technology Stack](#9-full-technology-stack)
+11. [Getting Started (Docker, Kubernetes & Local .NET)](#10-getting-started-docker-kubernetes--local-net)
+12. [API Reference & Default Credentials](#11-api-reference--default-credentials)
 
 ---
 
@@ -35,7 +34,7 @@
 **Real-Time Inventory Management System**  
 *(نظام إدارة المخزون في الوقت الفعلي)*
 
-- **Official Repository:** <https://github.com/omarwae64/Real-Time-Inventory-Management-System>
+- **Official Repository:** <https://github.com/ahmedheroo/Inventory_System_Project>
 - **Visibility:** Public
 
 ---
@@ -58,17 +57,90 @@ Organizations managing stock across multiple warehouses frequently suffer from *
 - **Instructor:** **Eng. Ahmed Gamil** *(م. أحمد جميل)*
 
 ---
+## 4. Architecture
 
-## 4. Team Members
+### 4.1 Overview
 
-| # | Team Member | GitHub / Contact |
-| :-: | :--- | :--- |
-| 1 | **Omar Wael** | [@omarwae64](https://github.com/omarwae64) |
-| 2 | **Ahmed Hassan** | Team Member |
-| 3 | **Yossuf Yasser** | Team Member |
-| 4 | **Karim** | Team Member |
-| 5 | **Kotb** | Team Member |
+```
+        ┌────────────────────────┐
+        │  Inventory.Web (MVC)   │   Razor server-rendered console, no JS framework
+        └───────────┬────────────┘
+                    │ HTTP / SignalR
+   ┌────────────────┼────────────────┬─────────────────┬──────────────┐
+   ▼                ▼                ▼                 ▼              ▼
+┌──────────┐  ┌───────────┐   ┌───────────┐    ┌────────────┐  ┌──────────┐
+│ Product  │  │ Inventory │   │  Alert    │    │ Reporting  │  │ Identity │
+│ Service  │  │  Service  │   │  Service  │    │  Service   │  │ Service  │
+└────┬─────┘  └─────┬─────┘   └─────▲─────┘    └─────▲──────┘  └────┬─────┘
+     │              │               │                │              │
+ ProductDb     InventoryDb      AlertDb         ReportingDb     IdentityDb
+                    │  events       │                │
+                    ▼               │                │
+              ┌───────────┐         │                │
+              │ RabbitMQ  │─────────┴────────────────┘
+              └───────────┘
+```
 
+**Guiding principle:** every service owns its database, and no service reads another service's
+database. Data crosses service boundaries only through REST calls or RabbitMQ events.
+
+### 4.2 The six applications
+
+| # | Application | Owns | Dev port | Responsibility |
+|---|-------------|------|----------|----------------|
+| 1 | **Product** (`Product.Api`) | `ProductDb` | 5251 | The catalogue: products, categories, warehouses |
+| 2 | **Identity** (`Identity.Api`) | `IdentityDb` | 5402 | Accounts, roles, sign-in, signed tokens |
+| 3 | **Inventory** (`Inventory.Api`) | `InventoryDb` | 5102 | Stock levels, the four stock operations, the ledger, the live stock hub |
+| 4 | **Alert** (`Alert.Api`) | `AlertDb` | 5212 | Projects stock events into low-stock alerts |
+| 5 | **Reporting** (`Reporting.Api`) | `ReportingDb` | 5312 | Projects stock events into a read model; serves the four reports |
+| 6 | **Console** (`Inventory.Web`) | — | 5159 | The web application people work in; every screen is a view over the five services |
+
+### 4.3 Shared infrastructure
+
+- **SQL Server 2022** — host port `1433`, one database per service.
+- **RabbitMQ 3.13** — host ports `5672` (AMQP) and `15672` (management UI, default
+  `inventory` / `inventory` unless `.env` says otherwise).
+
+### 4.4 Internal structure of a service
+Each service follows a clean, layered structure of four projects:
+| Layer | Contents |
+|-------|----------|
+| `*.Domain` | Entities and business rules; no dependencies |
+| `*.Application` | Use-case services, DTOs, abstractions |
+| `*.Infrastructure` | EF Core persistence, repositories, migrations, messaging |
+| `*.Api` | HTTP surface, middleware, `Program.cs` composition root |
+
+(The Reporting service has no Domain project — it is a read model.)
+
+### 4.5 How a stock movement travels
+
+```
+Clerk acts in the console
+        │  (HTTP, after Identity sign-in)
+        ▼
+Inventory service ── verifies product/warehouse against ──► Product service (HTTP)
+        │  commit: stock change + ledger + outbox in ONE transaction
+        ▼
+Outbox dispatcher ──► RabbitMQ (exchange inventory.events, routing keys stock.*)
+        │
+        ├──► alert.inventory     ──► Alert service     (low-stock projection)
+        └──► reporting.inventory ──► Reporting service (read-model projection)
+
+Inventory service ── SignalR hub (/hubs/stock) ──► console relay ──► browsers (live tables)
+```
+
+- **Transactional outbox.** The Inventory service never publishes before commit. It writes each event
+  to an outbox table in the same transaction as the stock change, and a background dispatcher
+  publishes it afterwards. A movement and its announcement either both happen or neither does; a
+  broker outage delays events instead of losing them.
+- **Topic exchange.** Events go to `inventory.events` with routing keys `stock.received`,
+  `stock.issued`, `stock.transferred` and `stock.adjusted`.
+- **Shared contracts.** Event shapes live in `InventorySystem.BuildingBlocks.Contracts`; the
+  `CrossService.Contracts.Tests` suite fails the build if a publisher and a consumer drift apart.
+- **Idempotent consumers.** Both consumers keep a processed-event store keyed by event id, so a
+  redelivered message never creates a duplicate alert or double-counts a movement.
+- **Dead-lettering.** A message that still fails after one retry lands in a `*.inventory.dead` queue,
+  visible in the RabbitMQ UI — never dropped silently, never blocking the queue.
 ---
 
 ## 5. Roles & Responsibilities
@@ -128,7 +200,7 @@ All source code, infrastructure-as-code, documentation, and presentation files a
 | **🖼️ Microservices Architecture Diagram** | [`docs/architecture-diagram.jpg`](docs/architecture-diagram.jpg) | High-resolution illustrated microservices & event-bus architecture infographic. |
 | **🖼️ DevOps & Kubernetes Pipeline Diagram** | [`docs/devops-pipeline-diagram.jpg`](docs/devops-pipeline-diagram.jpg) | High-resolution CI/CD, Ansible, Kubernetes & Grafana observability pipeline diagram. |
 | **💻 Core Source Code (`.NET 8`)** | [`src/`](src/) & [`InventorySystem.sln`](InventorySystem.sln) | `BuildingBlocks`, 5 Microservices (`Product`, `Identity`, `Inventory`, `Alert`, `Reporting`), and `Inventory.Web` MVC Console. |
-| **🐳 Docker Configuration** | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`.env.example`](.env.example) | Multi-stage container build and 11-container local stack (SQL Server + RabbitMQ + 6 Apps + Monitoring). |
+| **🐳 Docker Configuration** | Per-app `Dockerfile` (beside each project in [`src/`](src/)), [`docker-compose.yml`](docker-compose.yml), [`.env.example`](.env.example) | Per-service multi-stage container builds and 11-container local stack (SQL Server + RabbitMQ + 6 Apps + Monitoring). |
 | **☸️ Kubernetes Manifests (`Kustomize`)** | [`k8s/base/`](k8s/base/) & [`k8s/overlays/`](k8s/overlays/) | Base manifests + `local` (Docker Desktop / Nginx), `dev`, and `prod` (AWS k3s / Traefik) overlays. |
 | **⚙️ Ansible Automation & Vault** | [`infra/ansible/`](infra/ansible/) | `site.yml` (EC2 provisioning: Swap, Docker, Jenkins, k3s) & `deploy.yml` (zero-downtime Kustomize release rollout). |
 | **🔁 CI/CD Pipeline** | [`Jenkinsfile`](Jenkinsfile) | Automated Restore → Build → Test (`.trx`) → Docker Build/Push → Ansible Dev Deploy → Manual Approval → Prod Deploy. |

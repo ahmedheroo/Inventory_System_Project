@@ -16,7 +16,7 @@ deploy_dir: "{{ ansible_env.HOME }}/inventory-deploy"
 kubeconfig_path: "{{ ansible_env.HOME }}/.kube/config"
 k8s_namespace: inventory
 
-# The six images built from ./Dockerfile, keyed by the image name the base manifests use.
+# The six images built from each app's own Dockerfile (see docker-compose.yml), keyed by the image name the base manifests use.
 inventory_images:
   - inventory-product-api
   - inventory-identity-api
