@@ -1,7 +1,7 @@
 # Shared by both environments.
 
 # Docker Hub account the Jenkins pipeline pushes to (same as DOCKERHUB_USERNAME in docker-compose.yml).
-dockerhub_username: CHANGE_ME
+dockerhub_username: yossufyasser
 
 # k3s: empty version = latest from the channel. Pin one (e.g. "v1.31.4+k3s1") once it works for you,
 # so a rebuilt server gets the same Kubernetes.
