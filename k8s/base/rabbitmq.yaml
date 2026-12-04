@@ -36,8 +36,20 @@ spec:
       securityContext:
         runAsUser: 999
         runAsGroup: 999
-        fsGroup: 999
       terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: init-permissions
+          image: busybox:1.36
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          command:
+            - sh
+            - -c
+            - chown -R 999:999 /var/lib/rabbitmq && if [ -f /var/lib/rabbitmq/.erlang.cookie ]; then chmod 400 /var/lib/rabbitmq/.erlang.cookie; fi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
       containers:
         - name: rabbitmq
           image: rabbitmq:3.13-management

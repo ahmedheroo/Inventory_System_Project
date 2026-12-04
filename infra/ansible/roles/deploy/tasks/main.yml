@@ -59,6 +59,27 @@
   ansible.builtin.debug:
     var: release_apply.stdout_lines
 
+- name: Replace stale non-ready StatefulSet pods blocked from rolling update
+  ansible.builtin.shell: |
+    set -eu
+    KUBECTL="kubectl --kubeconfig {{ kubeconfig_path }} -n {{ k8s_namespace }}"
+    for _ in 1 2 3 4 5; do
+      gen=$($KUBECTL get sts {{ item }} -o jsonpath='{.metadata.generation}' 2>/dev/null || true)
+      obs=$($KUBECTL get sts {{ item }} -o jsonpath='{.status.observedGeneration}' 2>/dev/null || true)
+      if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then break; fi
+      sleep 1
+    done
+    upd=$($KUBECTL get sts {{ item }} -o jsonpath='{.status.updateRevision}' 2>/dev/null || true)
+    pod_rev=$($KUBECTL get pod {{ item }}-0 -o jsonpath='{.metadata.labels.controller-revision-hash}' 2>/dev/null || true)
+    ready=$($KUBECTL get pod {{ item }}-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ -n "$upd" ] && [ -n "$pod_rev" ] && [ "$pod_rev" != "$upd" ] && [ "$ready" != "True" ]; then
+      $KUBECTL delete pod {{ item }}-0 --grace-period=5 --ignore-not-found
+    fi
+  args:
+    executable: /bin/bash
+  loop: "{{ inventory_statefulsets }}"
+  changed_when: false
+
 - name: Wait for SQL Server and RabbitMQ
   ansible.builtin.command:
     cmd: kubectl --kubeconfig {{ kubeconfig_path }} -n {{ k8s_namespace }} rollout status statefulset/{{ item }} --timeout=600s
