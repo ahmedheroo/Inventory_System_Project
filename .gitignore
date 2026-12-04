@@ -449,3 +449,4 @@ FodyWeavers.xsd
 *.db-wal
 # Local tool/editor state
 .freebuff/
+.info/ # Ignore this folder
