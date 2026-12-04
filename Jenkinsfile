@@ -307,11 +307,20 @@ def runDotnet(String dotnetArgs) {
             VOL_ARG="-v \${WORKSPACE}:\${WORKSPACE}"
         fi
 
+        # Pre-create .NET / NuGet / temp directories owned by the Jenkins user so
+        # non-root container runs (-u uid:gid) never fail on NuGet-Migrations Mutex.
+        mkdir -p "\${WORKSPACE}/.dotnet/.local/share/NuGet/Migrations" \\
+                 "\${WORKSPACE}/.nuget/packages" \\
+                 "\${WORKSPACE}/.tmp"
+
         docker run --rm \\
             \${VOL_ARG} \\
             -u "\$(id -u):\$(id -g)" \\
             -w "\${WORKSPACE}" \\
-            -e HOME="\${WORKSPACE}" \\
+            -e HOME="\${WORKSPACE}/.dotnet" \\
+            -e XDG_DATA_HOME="\${WORKSPACE}/.dotnet/.local/share" \\
+            -e TMPDIR="\${WORKSPACE}/.tmp" \\
+            -e DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \\
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \\
             -e DOTNET_NOLOGO=1 \\
             -e DOTNET_CLI_HOME="\${WORKSPACE}/.dotnet" \\
