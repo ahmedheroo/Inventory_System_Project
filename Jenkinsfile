@@ -57,6 +57,10 @@ pipeline {
             agent {
                 docker {
                     image 'mcr.microsoft.com/dotnet/sdk:8.0'
+                    // The SDK image already ran `dotnet` as root while it was built, leaving a root-owned
+                    // /tmp/.dotnet. Jenkins runs the container as the jenkins uid, which then cannot create
+                    // the CLI's 'NuGet-Migrations' named mutex there. A fresh tmpfs /tmp avoids that.
+                    args '--tmpfs /tmp:exec,mode=1777'
                     reuseNode true
                 }
             }
