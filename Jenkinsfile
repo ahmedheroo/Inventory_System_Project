@@ -307,25 +307,24 @@ def runDotnet(String dotnetArgs) {
             VOL_ARG="-v \${WORKSPACE}:\${WORKSPACE}"
         fi
 
-        # Pre-create .NET / NuGet / temp directories owned by the Jenkins user so
-        # non-root container runs (-u uid:gid) never fail on NuGet-Migrations Mutex.
-        mkdir -p "\${WORKSPACE}/.dotnet/.local/share/NuGet/Migrations" \\
-                 "\${WORKSPACE}/.nuget/packages" \\
-                 "\${WORKSPACE}/.tmp"
+        HOST_UID="\$(id -u)"
+        HOST_GID="\$(id -g)"
+        mkdir -p "\${WORKSPACE}/.dotnet" "\${WORKSPACE}/.nuget/packages"
 
+        # Run as root inside the ephemeral SDK container so .NET/NuGet Mutex finds UID 0 in /etc/passwd,
+        # then restore workspace file ownership back to the Jenkins host UID:GID before exit.
         docker run --rm \\
             \${VOL_ARG} \\
-            -u "\$(id -u):\$(id -g)" \\
             -w "\${WORKSPACE}" \\
+            -e HOST_UID="\${HOST_UID}" \\
+            -e HOST_GID="\${HOST_GID}" \\
             -e HOME="\${WORKSPACE}/.dotnet" \\
-            -e XDG_DATA_HOME="\${WORKSPACE}/.dotnet/.local/share" \\
-            -e TMPDIR="\${WORKSPACE}/.tmp" \\
             -e DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \\
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \\
             -e DOTNET_NOLOGO=1 \\
             -e DOTNET_CLI_HOME="\${WORKSPACE}/.dotnet" \\
             -e NUGET_PACKAGES="\${WORKSPACE}/.nuget/packages" \\
             "\${DOTNET_IMG}" \\
-            dotnet ${dotnetArgs}
+            sh -c 'dotnet ${dotnetArgs}; rc=\$?; chown -R "\$HOST_UID:\$HOST_GID" .; exit \$rc'
     """
 }
