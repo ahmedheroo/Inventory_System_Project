@@ -1,5 +1,3 @@
-# Single-node k3s: control plane and workloads on the same EC2, with the bundled Traefik ingress
-# (port 80) and local-path storage (PVCs on the instance's disk).
 - name: Create k3s config directory
   ansible.builtin.file:
     path: /etc/rancher/k3s
@@ -46,8 +44,6 @@
   until: node_ready.rc == 0
   changed_when: false
 
-# The deploy role runs kubectl as an unprivileged user: the SSH user everywhere, and jenkins on dev
-# (the pipeline deploys dev locally). Each gets its own copy of the admin kubeconfig.
 - name: Give a kubeconfig to each deploy user
   ansible.builtin.include_tasks: kubeconfig.yml
   loop: "{{ [ansible_user] + (['jenkins'] if 'dev' in group_names else []) }}"

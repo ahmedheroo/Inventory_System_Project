@@ -1,11 +1,3 @@
-# Production environment (prod EC2, k3s). Production seeds no sample data and refuses the published JWT
-# key, so the inventory-secrets Secret (Jenkins credential inventory-prod-secrets) must hold a real 32+
-# character JWT_SIGNING_KEY and its own seed secrets. Jenkins pins the image tag with a generated
-# overlay on top of this one (k8s/release).
-#
-# HTTPS: the console is served only on PROD_DOMAIN below, with a Let's Encrypt certificate issued and
-# renewed by cert-manager, and plain HTTP redirected to HTTPS. cert-manager must be installed in the
-# cluster before this overlay is applied (docs/deployment.md).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -23,8 +15,6 @@ patches:
       - op: replace
         path: /data/ASPNETCORE_ENVIRONMENT
         value: Production
-  # The public hostname. Changing the domain means changing it here (twice) and PROD_DOMAIN in the
-  # Jenkinsfile; the DNS A record must point at the prod Elastic IP first.
   - target:
       kind: Ingress
       name: console
@@ -44,7 +34,6 @@ patches:
       - op: add
         path: /spec/rules/0/host
         value: inventorysystem.ahmed-hassan.site
-  # Grafana builds absolute links and redirects from its root URL: give it the public HTTPS address.
   - target:
       kind: Deployment
       name: grafana

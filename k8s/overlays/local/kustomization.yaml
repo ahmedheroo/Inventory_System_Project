@@ -1,6 +1,3 @@
-# Local Kubernetes overlay (Docker Desktop / minikube / kind with ingress-nginx).
-# Build images locally first (`docker compose build`), then deploy everything with:
-#   kubectl apply -k k8s/overlays/local
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: inventory

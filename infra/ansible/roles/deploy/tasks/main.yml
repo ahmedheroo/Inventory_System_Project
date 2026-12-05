@@ -1,4 +1,3 @@
-# Deploys one release (image_tag) of the k8s/ manifests to the k3s cluster on this host.
 - name: Require an image tag
   ansible.builtin.assert:
     that:
@@ -40,7 +39,6 @@
   register: namespace_apply
   changed_when: "'unchanged' not in namespace_apply.stdout"
 
-# Applied from stdin so the secret values never land in a file on the server.
 - name: Create or update the inventory-secrets Secret
   ansible.builtin.command:
     cmd: kubectl --kubeconfig {{ kubeconfig_path }} apply -f -

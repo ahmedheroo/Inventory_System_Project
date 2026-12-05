@@ -13,8 +13,6 @@
   community.general.timezone:
     name: "{{ timezone }}"
 
-# 4 GB of RAM is tight for SQL Server + RabbitMQ + six services (+ Jenkins on dev): swap absorbs peaks
-# instead of the kernel OOM-killing a pod.
 - name: Check for swap file
   ansible.builtin.stat:
     path: /swapfile

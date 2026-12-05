@@ -15,15 +15,12 @@
     filename: jenkins
     state: present
 
-# The pipeline's Build & Test stage runs `dotnet` directly on this host (not in an SDK container).
 - name: Install Jenkins LTS, Ansible (the pipeline runs the deploy playbook) and the .NET 8 SDK
   ansible.builtin.apt:
     name: [jenkins, ansible, dotnet-sdk-8.0]
     state: present
     update_cache: true
 
-# Fixes "permission denied ... /var/run/docker.sock": the jenkins user must be in the docker group,
-# and Jenkins must be restarted to pick the group up.
 - name: Add jenkins to the docker group
   ansible.builtin.user:
     name: jenkins

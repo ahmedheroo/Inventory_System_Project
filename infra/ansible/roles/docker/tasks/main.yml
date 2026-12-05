@@ -1,5 +1,3 @@
-# Docker CE from Docker's own repository: Jenkins builds and pushes the images with it.
-# (k3s does not use it; k3s runs its own containerd.)
 - name: Create apt keyrings directory
   ansible.builtin.file:
     path: /etc/apt/keyrings
