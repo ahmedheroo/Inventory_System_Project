@@ -1,5 +1,3 @@
-# Settings every app shares. The overlays patch ASPNETCORE_ENVIRONMENT; anything secret lives in the
-# `inventory-secrets` Secret instead.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -1,15 +1,19 @@
 # Deployment
 
-The pipeline deploys the **dev** environment with **Docker Compose** on the same EC2 instance that runs
-Jenkins. The Kubernetes (k3s) + Ansible + Vault setup further down is kept in the repository but is
-**not used by the Jenkinsfile** at the moment.
+The pipeline deploys **dev** with **Docker Compose** on the same EC2 instance that runs Jenkins.
+After a manual approval, it deploys **prod** to a **k3s** (Kubernetes) cluster on a second EC2 instance,
+using `kubectl`. The Ansible + Vault setup further down is kept in the repository but is **not used by
+the Jenkinsfile**.
 
 ```
 GitHub push (main) ──webhook──▶ Jenkins (dev EC2)
                                  ├─ dotnet restore / build / test     (SDK on the host)
                                  ├─ docker compose build / push  ──▶ Docker Hub  <user>/inventory-*:<build>-<sha> (+ latest)
                                  ├─ Deploy Dev: docker compose up -d in /opt/inventory  (same server)
-                                 └─ Smoke Test: curl every /health and the console's /sign-in
+                                 ├─ Smoke Test: curl every /health and the console's /sign-in
+                                 ├─ Approve Prod: someone clicks "Deploy to prod" (30 min, else skipped)
+                                 ├─ Deploy Prod: kubectl apply -k (overlays/prod + pinned tag) ──▶ k3s on prod EC2
+                                 └─ Smoke Test Prod: /sign-in through the ingress
 ```
 
 Other branches stop after *Docker Build* (nothing is pushed or deployed).
@@ -80,21 +84,130 @@ sudo -u jenkins docker compose up -d --no-build   # run `... docker compose pull
 
 The next push to `main` deploys the new build again.
 
-## Prod (not automated yet)
+## Prod deploy on Kubernetes (k3s)
 
-The plan for prod is the same compose stack on a second EC2 instance: an `input` approval stage in the
-Jenkinsfile, then a stage that copies the same files and a prod `.env` (Secret file credential,
-`ASPNETCORE_ENVIRONMENT=Production`, a real `JWT_SIGNING_KEY`) over SSH and runs
-`docker compose pull && docker compose up -d --no-build` there. Until then, prod can be run by hand
-the same way as dev.
+Prod is a second EC2 instance running **k3s**, a single-node Kubernetes cluster. Jenkins (on the dev EC2)
+deploys to it with `kubectl` after someone approves the build. It uses the manifests in
+[`k8s/base`](../k8s/base) plus the [`k8s/overlays/prod`](../k8s/overlays/prod) overlay, which sets
+`ASPNETCORE_ENVIRONMENT=Production`.
+
+```
+... Smoke Test (dev) ─▶ Approve Prod (click, 30 min) ─▶ Deploy Prod: kubectl apply -k ─▶ Smoke Test Prod
+                                                         (Jenkins ──6443, private IP──▶ k3s on prod EC2)
+```
+
+### One-time setup
+
+**1. Prod EC2** (AWS console)
+- Ubuntu Server 24.04, **t3.medium** (4 GB), 30 GiB gp3, the same key pair, and an Elastic IP.
+- New security group `inventory-prod`:
+
+  | Port | From | Why |
+  | --- | --- | --- |
+  | 22 | *My IP* | SSH |
+  | 80 | `0.0.0.0/0` (or *My IP*) | the console, through k3s' Traefik ingress |
+  | 6443 | the security group **`inventory-dev`** | Jenkins → Kubernetes API (private IP only) |
+
+  Never open 6443 to the internet, and never open 1433, 5672 or 15672.
+
+**2. Install k3s on prod** (SSH in as `ubuntu`)
+
+```bash
+# 4 GB swap: SQL Server alone may use 2 GB
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
+curl -sfL https://get.k3s.io | sh -
+sudo k3s kubectl get nodes                  # STATUS Ready after ~30 s
+hostname -I | awk '{print $1}'              # the private IP, e.g. 172.31.x.y
+sudo cat /etc/rancher/k3s/k3s.yaml          # the kubeconfig: copy it
+```
+
+**3. kubeconfig** — paste that file into a text file on your PC, for example `prod-kubeconfig.yaml`.
+Change `server: https://127.0.0.1:6443` to `server: https://<prod-private-ip>:6443`. k3s' certificate
+already covers the private IP.
+
+**4. Jenkins host (dev EC2)**: install kubectl, then check that Jenkins can reach the cluster
+
+```bash
+sudo snap install kubectl --classic
+# copy prod-kubeconfig.yaml to the dev server, then:
+KUBECONFIG=./prod-kubeconfig.yaml kubectl get nodes      # must list the prod node
+```
+
+If it times out, the 6443 rule in `inventory-prod` is missing or doesn't point at the `inventory-dev`
+group.
+
+**5. Jenkins credentials** — *Manage Jenkins → Credentials → (global) → Add*, both of kind **Secret file**:
+
+| ID | File |
+| --- | --- |
+| `prod-kubeconfig` | `prod-kubeconfig.yaml` from step 3 |
+| `inventory-prod-secrets` | a text file like the one below: `KEY=VALUE` lines, **no quotes**, your own values |
+
+```
+MSSQL_SA_PASSWORD=<strong: upper+lower+digit+symbol, 8+ chars>
+RABBITMQ_USER=inventory
+RABBITMQ_PASSWORD=<random>
+JWT_SIGNING_KEY=<random, at least 32 characters, NOT the development key>
+SEED_USER_PASSWORD=<password of manager/clerk/viewer on prod>
+SEED_SERVICE_SECRET=<random>
+GRAFANA_ADMIN_PASSWORD=<random>
+```
+
+`openssl rand -base64 48` makes a good random value. Production refuses to start with the published
+development JWT key.
+
+**6. Docker Hub**: the `inventory-*` repositories must be **public**, because the cluster pulls them
+without a login.
+
+### What happens on every push to `main`
+
+After the dev smoke test, the build pauses on **Approve Prod**. Open the build (or the *Stage View*) and
+click **Deploy to prod**.
+- **Abort**, or no answer within 30 minutes, skips prod. The build still ends green.
+- Builds don't run in parallel, so the next push waits while a build is paused here.
+
+**Deploy Prod** then:
+1. writes `k8s/release/kustomization.yaml`, which is `overlays/prod` with each app image pinned to
+   `docker.io/<user>/inventory-*:<build>-<sha>`;
+2. creates the `inventory` namespace and the `inventory-secrets` Secret from `inventory-prod-secrets`;
+3. runs `kubectl apply -k k8s/release` and waits for every StatefulSet and Deployment to finish rolling
+   out. On failure the log shows the pods and the latest events.
+
+**Smoke Test Prod** waits for `http://<prod-private-ip>/sign-in` to answer through the ingress.
+
+Then open `http://<prod-elastic-ip>/`, and sign in with `SEED_USER_PASSWORD`. Grafana is at
+`/grafana`.
+
+### Day-to-day on prod
+
+```bash
+sudo k3s kubectl -n inventory get pods
+sudo k3s kubectl -n inventory logs deploy/inventory-api -f
+sudo k3s kubectl -n inventory rollout restart deploy/console    # e.g. after changing a secret
+```
+
+- **Changing a secret**: update the `inventory-prod-secrets` credential. The next deploy updates the
+  Secret, but running pods only pick it up after a `rollout restart`. `MSSQL_SA_PASSWORD` and the
+  RabbitMQ password are stored in their volumes the first time they are created; changing them later
+  doesn't change the stored ones.
+- **Rollback**:
+  - Run `sudo k3s kubectl -n inventory rollout undo deploy/<name>` for each app, to go back one release.
+  - Or pin an older tag:
+    `sudo k3s kubectl -n inventory set image deploy/console console=docker.io/<user>/inventory-console:<old-tag>`
+    (the container name is the same as the Deployment's).
+  - The next approved deploy pins the new tag again.
+- **Data**: SQL Server and RabbitMQ keep their data on `local-path` volumes on the instance disk. Take EBS
+  snapshots for backups.
 
 ---
 
 # Parked: AWS EC2 + Ansible + k3s
 
-> Everything below is the earlier Kubernetes design. The files (`k8s/`, `infra/ansible/`) still work,
-> but the Jenkinsfile no longer calls Ansible, so the `ansible-vault-pass` and `prod-ssh-key`
-> credentials are not needed. Use it by hand (section 4) if you want to try k3s.
+> Everything below is the earlier design, which used Ansible + Vault for both environments. The
+> Jenkinsfile no longer calls Ansible, so the `ansible-vault-pass` and `prod-ssh-key` credentials are not
+> needed. Prod still uses the same `k8s/` manifests, deployed by Jenkins with kubectl (see above).
 
 Two environments, each a single EC2 instance running its own one-node Kubernetes cluster (k3s):
 

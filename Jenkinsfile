@@ -1,14 +1,17 @@
 // CI/CD for InventorySystem. Runs on the Jenkins installed on the dev EC2.
 //
 //   build + test -> docker build -> push to Docker Hub -> deploy dev (docker compose) -> smoke test
+//     -> approve -> deploy prod (kubectl apply -k on k3s) -> smoke test prod
 //
 // Jenkins credentials used (Manage Jenkins -> Credentials):
-//   dockerhub-credentials  Username with password  Docker Hub user + access token
-//   inventory-dev-env      Secret file             the dev server's .env (see .env.example)
+//   dockerhub-credentials   Username with password  Docker Hub user + access token
+//   inventory-dev-env       Secret file             the dev server's .env (see .env.example)
+//   prod-kubeconfig         Secret file             kubeconfig of the prod k3s cluster (private IP)
+//   inventory-prod-secrets  Secret file             KEY=VALUE lines for the inventory-secrets Secret
 //
 // Other branches stop after Docker Build. On `main` the images are pushed, then the dev stack in
 // /opt/inventory on this same server is updated to the new tag with docker compose and health-checked.
-// Prod is not deployed by this pipeline yet (docs/deployment.md).
+// Prod waits for a manual approval. Setup: docs/deployment.md.
 
 pipeline {
     agent any
@@ -41,6 +44,8 @@ pipeline {
         // the same whichever folder compose is run from.
         DEPLOY_DIR                  = '/InventoryPublish'
         COMPOSE_PROJECT_NAME        = 'inventory'
+        // The image names the k8s/base manifests use; Deploy Prod points each at Docker Hub + this tag.
+        APP_IMAGES                  = 'inventory-product-api inventory-identity-api inventory-inventory-api inventory-alert-api inventory-reporting-api inventory-console'
     }
 
     stages {
@@ -217,9 +222,127 @@ pipeline {
             }
         }
 
-        // Prod (later): add an `input` approval stage, then a Deploy Prod stage that copies the same
-        // files plus a prod .env to the prod server over SSH (SSH Agent plugin) and runs the same
-        // `docker compose up -d --no-build` there. See docs/deployment.md.
+        // A person has to click "Deploy to prod" on the build page. Nobody answering within 30 minutes
+        // (or clicking Abort) skips prod and the build still ends green; the wait is kept short because
+        // builds don't run concurrently, so a waiting build holds up the next push.
+        stage('Approve Prod') {
+            when {
+                branch 'main'
+            }
+            steps {
+                script {
+                    try {
+                        timeout(time: 30, unit: 'MINUTES') {
+                            input message: "Deploy ${env.IMAGE_TAG} to production?", ok: 'Deploy to prod'
+                        }
+                        env.DEPLOY_PROD = 'true'
+                    } catch (err) {
+                        env.DEPLOY_PROD = 'false'
+                        echo "Prod deploy skipped: not approved (${err})."
+                    }
+                }
+            }
+        }
+
+        // Prod is a single-node k3s cluster on its own EC2. kubectl here talks to its API (port 6443,
+        // private IP, opened only to the dev security group) with the kubeconfig credential.
+        stage('Deploy Prod') {
+            when {
+                allOf {
+                    branch 'main'
+                    expression { return env.DEPLOY_PROD == 'true' }
+                }
+            }
+            options {
+                timeout(time: 30, unit: 'MINUTES')
+            }
+            steps {
+                withCredentials([
+                    file(credentialsId: 'prod-kubeconfig', variable: 'KUBECONFIG'),
+                    file(credentialsId: 'inventory-prod-secrets', variable: 'PROD_SECRETS'),
+                    usernamePassword(credentialsId: env.DOCKERHUB_CREDENTIALS_ID,
+                                     usernameVariable: 'DOCKERHUB_USERNAME',
+                                     passwordVariable: 'DOCKERHUB_PASSWORD')
+                ]) {
+                    sh '''
+                        set -eu
+
+                        # A throwaway overlay on top of k8s/overlays/prod that pins every app image to
+                        # the tag this build pushed.
+                        mkdir -p k8s/release
+                        {
+                            echo 'apiVersion: kustomize.config.k8s.io/v1beta1'
+                            echo 'kind: Kustomization'
+                            echo 'resources:'
+                            echo '  - ../overlays/prod'
+                            echo 'images:'
+                            for img in $APP_IMAGES; do
+                                echo "  - name: $img"
+                                echo "    newName: docker.io/$DOCKERHUB_USERNAME/$img"
+                                echo "    newTag: $IMAGE_TAG"
+                            done
+                        } > k8s/release/kustomization.yaml
+                        cat k8s/release/kustomization.yaml
+
+                        # Namespace and the inventory-secrets Secret (from the KEY=VALUE credential file)
+                        # first, so the pods find their secret when they start.
+                        kubectl create namespace inventory --dry-run=client -o yaml | kubectl apply -f -
+                        kubectl -n inventory create secret generic inventory-secrets \
+                            --from-env-file="$PROD_SECRETS" --dry-run=client -o yaml | kubectl apply -f -
+
+                        kubectl apply -k k8s/release
+
+                        for s in sqlserver rabbitmq; do
+                            kubectl -n inventory rollout status "statefulset/$s" --timeout=600s
+                        done
+                        for d in product-api identity-api inventory-api alert-api reporting-api console \
+                                 blackbox-exporter prometheus grafana; do
+                            kubectl -n inventory rollout status "deployment/$d" --timeout=300s
+                        done
+                    '''
+                }
+            }
+            post {
+                failure {
+                    withCredentials([file(credentialsId: 'prod-kubeconfig', variable: 'KUBECONFIG')]) {
+                        sh 'kubectl -n inventory get pods -o wide || true'
+                        sh 'kubectl -n inventory get events --sort-by=.lastTimestamp | tail -n 30 || true'
+                    }
+                }
+            }
+        }
+
+        // The console's sign-in page must answer through k3s' Traefik ingress (port 80 on the prod node).
+        stage('Smoke Test Prod') {
+            when {
+                allOf {
+                    branch 'main'
+                    expression { return env.DEPLOY_PROD == 'true' }
+                }
+            }
+            options {
+                timeout(time: 5, unit: 'MINUTES')
+            }
+            steps {
+                withCredentials([file(credentialsId: 'prod-kubeconfig', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        # The prod host is the one in the kubeconfig's server URL (https://<ip>:6443).
+                        host=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' \
+                               | sed -E 's#^https?://([^:/]+).*#\\1#')
+                        for i in $(seq 1 30); do
+                            if curl -fsS -o /dev/null --max-time 5 "http://$host/sign-in"; then
+                                echo "OK    prod console  http://$host/sign-in"
+                                exit 0
+                            fi
+                            sleep 5
+                        done
+                        echo "FAIL  prod console  http://$host/sign-in"
+                        kubectl -n inventory get pods
+                        exit 1
+                    '''
+                }
+            }
+        }
     }
 
     post {

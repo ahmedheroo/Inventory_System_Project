@@ -1,5 +1,3 @@
-# Observability stack: Blackbox Exporter + Prometheus + Grafana.
-# Memory-capped tightly so the whole stack still fits comfortably on a 4 GB EC2 node.
 apiVersion: v1
 kind: ConfigMap
 metadata:
