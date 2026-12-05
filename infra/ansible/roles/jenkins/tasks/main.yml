@@ -15,9 +15,10 @@
     filename: jenkins
     state: present
 
-- name: Install Jenkins LTS and Ansible (the pipeline runs the deploy playbook)
+# The pipeline's Build & Test stage runs `dotnet` directly on this host (not in an SDK container).
+- name: Install Jenkins LTS, Ansible (the pipeline runs the deploy playbook) and the .NET 8 SDK
   ansible.builtin.apt:
-    name: [jenkins, ansible]
+    name: [jenkins, ansible, dotnet-sdk-8.0]
     state: present
     update_cache: true
 

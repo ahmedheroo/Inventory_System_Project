@@ -7,7 +7,8 @@
 //   ansible-vault-pass     Secret file             the password of group_vars/*/vault.yml
 //   prod-ssh-key           SSH username with key   user `ubuntu` + the EC2 key pair's .pem
 //
-// Pushing images and deploying only happen on `main`; other branches stop after Docker Build.
+// Pushing images only happens on `main`; other branches stop after Docker Build. Deploying also needs the
+// DEPLOY parameter (off by default), so a plain push to main ends after Docker Push.
 
 pipeline {
     agent any
@@ -26,6 +27,11 @@ pipeline {
     parameters {
         booleanParam(name: 'PUSH_IMAGES', defaultValue: false,
                      description: 'Push images to Docker Hub even when not building main (no deploy).')
+        // Off by default: a push to main builds, tests and pushes the images, then stops. Deploying needs
+        // k3s on the servers and the ansible-vault-pass / prod-ssh-key credentials (docs/deployment.md).
+        // Change defaultValue to true once that is in place, so every push to main deploys again.
+        booleanParam(name: 'DEPLOY', defaultValue: false,
+                     description: 'On main: deploy the pushed images to dev, then ask before deploying to prod.')
     }
 
     environment {
@@ -143,7 +149,10 @@ pipeline {
         // (the `k3s` role gave it a kubeconfig).
         stage('Deploy Dev') {
             when {
-                branch 'main'
+                allOf {
+                    branch 'main'
+                    expression { return params.DEPLOY }
+                }
             }
             options {
                 timeout(time: 20, unit: 'MINUTES')
@@ -165,7 +174,10 @@ pipeline {
 
         stage('Approve Prod') {
             when {
-                branch 'main'
+                allOf {
+                    branch 'main'
+                    expression { return params.DEPLOY }
+                }
             }
             options {
                 timeout(time: 1, unit: 'DAYS')
@@ -179,7 +191,10 @@ pipeline {
         // security group in, and such rules only match traffic over private addresses.
         stage('Deploy Prod') {
             when {
-                branch 'main'
+                allOf {
+                    branch 'main'
+                    expression { return params.DEPLOY }
+                }
             }
             options {
                 timeout(time: 20, unit: 'MINUTES')

@@ -137,8 +137,13 @@ ssh -i ~/.ssh/inventory-key.pem ubuntu@<prod-ip> 'kubectl get nodes'
 
 ## 4. First deployment
 
-The first run of the pipeline needs images in Docker Hub, so start it by hand: *Build Now* in Jenkins
-(or push to `main`). It builds, pushes `<build>-<sha>`, deploys dev, then waits on **Approve Prod**.
+A push to `main` builds, tests and pushes `<build>-<sha>` (and `latest`), then stops: the deploy stages
+are off unless the build's `DEPLOY` parameter is ticked. Once k3s and the credentials above are in place,
+use *Build with Parameters* → tick **DEPLOY**. It deploys dev, then waits on **Approve Prod**. To deploy on
+every push, change `DEPLOY`'s `defaultValue` to `true` in the [Jenkinsfile](../Jenkinsfile).
+
+> In a Multibranch job, *Build with Parameters* appears only after the branch has run once with this
+> Jenkinsfile (Jenkins learns the parameters from that run).
 
 To deploy a tag by hand from WSL instead:
 
