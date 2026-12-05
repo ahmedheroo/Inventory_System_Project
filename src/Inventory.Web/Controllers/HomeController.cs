@@ -49,7 +49,7 @@ public sealed class HomeController : Controller
 
         ViewData["Nav"] = "overview";
         ViewData["Section"] = "Dashboard";
-        ViewData["Note"] = "Stock position per warehouse, what is short, and the last movements recorded by the services.";
+        ViewData["Note"] = "";
 
         return View(viewModel);
     }

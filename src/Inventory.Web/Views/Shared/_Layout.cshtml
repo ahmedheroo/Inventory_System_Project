@@ -17,12 +17,6 @@
     <title>@(ViewData["Title"] ?? "Overview") · Inventory MS</title>
     <link rel="stylesheet" href="~/css/console.css" asp-append-version="true" />
 </head>
-@* The live view a signed-in page follows is this console's own hub (@LiveHub.Path) — not the
-   Inventory service's. That service's hub needs a token, which the console's relay holds and a
-   browser never sees; this hub needs the session cookie, which the browser already has. The station
-   still travels with every page, so a screen can tell its own movements from another terminal's.
-   Nothing here is required for a page to render: without JavaScript, or with the hub unreachable,
-   every screen still works and simply does not refresh itself. *@
 <body class="console@(signedIn ? null : " console--signed-out")"
       data-live-hub="@(signedIn ? LiveHub.Path : null)"
       data-live-station="@(signedIn ? Station.Id : null)">
@@ -84,25 +78,17 @@
                 <a class="@Active("reports")" href="/reports/inventory">Reports</a>
             </div>
 
-            <div class="rail__meta">
-                @* Who is signed in, on every screen: the answer to "why can I not do that" is
-                   usually the role beside this name. *@
+            <div class="rail__meta"> 
                 <div class="rail__who">
                     <p class="rail__label">Signed in</p>
                     <p class="rail__user">@User.SignedInAs()</p>
                     <p class="rail__role">@User.RoleLabel() · @User.Identity!.Name</p>
 
-                    @* The action's name is SignOut, not the method's SignOutAsync: the suffix is
-                       trimmed when the action is named, and asking for the method's spelling made
-                       URL generation fall back to a conventional route — /Account/SignOutAsync,
-                       which is no screen at all. *@
                     <form method="post" asp-controller="Account" asp-action="SignOut">
                         <button type="submit" class="btn btn--quiet btn--small">Sign out</button>
                     </form>
                 </div>
 
-                @* Filled by the live client, and left out entirely when there is no client:
-                   a person should know whether what they are looking at moves on its own. *@
                 <p class="rail__live-state" data-live-state hidden></p>
             </div>
         </nav>
