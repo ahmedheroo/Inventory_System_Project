@@ -1,4 +1,100 @@
-# Deployment: AWS EC2, Ansible, Jenkins, Docker and k3s
+# Deployment
+
+The pipeline deploys the **dev** environment with **Docker Compose** on the same EC2 instance that runs
+Jenkins. The Kubernetes (k3s) + Ansible + Vault setup further down is kept in the repository but is
+**not used by the Jenkinsfile** at the moment.
+
+```
+GitHub push (main) ──webhook──▶ Jenkins (dev EC2)
+                                 ├─ dotnet restore / build / test     (SDK on the host)
+                                 ├─ docker compose build / push  ──▶ Docker Hub  <user>/inventory-*:<build>-<sha> (+ latest)
+                                 ├─ Deploy Dev: docker compose up -d in /opt/inventory  (same server)
+                                 └─ Smoke Test: curl every /health and the console's /sign-in
+```
+
+Other branches stop after *Docker Build* (nothing is pushed or deployed).
+
+## Dev deploy with Docker Compose
+
+### One-time setup
+
+1. **Server** (SSH in as `ubuntu`). Stop any stack you started by hand from another folder first
+   (`docker compose down` there, *without* `-v`, so the database volumes stay), then:
+
+   ```bash
+   sudo mkdir -p /opt/inventory
+   sudo chown jenkins: /opt/inventory
+   ```
+
+   The pipeline always uses the compose project name `inventory`, so the volumes
+   (`inventory_sqlserver-data`, …) and containers are the same ones a manual
+   `docker compose up` in a folder named `inventory` would create.
+
+2. **Jenkins credential** — *Manage Jenkins → Credentials → (global) → Add*:
+   - Kind **Secret file**, ID **`inventory-dev-env`**
+   - File: a copy of [`.env.example`](../.env.example) with `DOCKERHUB_USERNAME` set to your Docker Hub
+     user and your own passwords. `IMAGE_TAG` in it is ignored (the pipeline writes the tag it just
+     built).
+   - `MSSQL_SA_PASSWORD` and `RABBITMQ_*` are stored in the volumes the first time they are created;
+     changing them later needs `docker compose down -v` (which deletes the data).
+
+3. **Security group** `inventory-dev`: open 5159 (console) and, if you want them, 3000 (Grafana) and
+   15672 (RabbitMQ UI) to *My IP* only. Never open 1433 or 5672.
+
+4. **Memory.** Jenkins, a `dotnet build` and 11 containers share the instance. On a t3.medium (4 GB)
+   add swap or resize to **t3.large** if builds or SQL Server get OOM-killed.
+
+### What every push to `main` does
+
+- **Deploy Dev** copies `docker-compose.yml`, `monitoring/` and the `.env` (with
+  `IMAGE_TAG=<build>-<sha>` appended) into `/opt/inventory`, then runs
+  `docker compose up -d --no-build --remove-orphans`. Compose recreates only the containers whose
+  image changed; SQL Server and RabbitMQ keep running and keep their data.
+- **Smoke Test** waits up to ~2.5 minutes per app for `http://localhost:<port>/health` (5251, 5402, 5102,
+  5212, 5312) and `http://localhost:5159/sign-in`. If one never answers, the build fails and the log
+  shows `docker compose ps` and that container's last 50 log lines.
+
+Open `http://<dev-elastic-ip>:5159` and sign in as `manager`, `clerk` or `viewer`
+(password `inventory-console-2026` in Development).
+
+### Day-to-day on the server
+
+The files in `/opt/inventory` belong to the `jenkins` user and the `.env` is readable only by it, so run
+compose as that user:
+
+```bash
+cd /opt/inventory
+sudo -u jenkins docker compose ps                       # what runs, and its health
+sudo -u jenkins docker compose logs -f inventory-api    # follow one service
+sudo -u jenkins docker compose restart console
+free -h; docker stats --no-stream                       # memory
+```
+
+**Rollback** = run an older tag. Every build's tag is in its Jenkins log (`Image tag: 14-28a9019`):
+
+```bash
+cd /opt/inventory
+sudo -u jenkins sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=14-28a9019/' .env
+sudo -u jenkins docker compose up -d --no-build   # run `... docker compose pull` first if that image is gone
+```
+
+The next push to `main` deploys the new build again.
+
+## Prod (not automated yet)
+
+The plan for prod is the same compose stack on a second EC2 instance: an `input` approval stage in the
+Jenkinsfile, then a stage that copies the same files and a prod `.env` (Secret file credential,
+`ASPNETCORE_ENVIRONMENT=Production`, a real `JWT_SIGNING_KEY`) over SSH and runs
+`docker compose pull && docker compose up -d --no-build` there. Until then, prod can be run by hand
+the same way as dev.
+
+---
+
+# Parked: AWS EC2 + Ansible + k3s
+
+> Everything below is the earlier Kubernetes design. The files (`k8s/`, `infra/ansible/`) still work,
+> but the Jenkinsfile no longer calls Ansible, so the `ansible-vault-pass` and `prod-ssh-key`
+> credentials are not needed. Use it by hand (section 4) if you want to try k3s.
 
 Two environments, each a single EC2 instance running its own one-node Kubernetes cluster (k3s):
 
@@ -6,17 +102,9 @@ Two environments, each a single EC2 instance running its own one-node Kubernetes
 | --- | --- | --- |
 | Runs | k3s + the dev stack, **and Jenkins** | k3s + the prod stack |
 | `ASPNETCORE_ENVIRONMENT` | Development (sample catalogue, Swagger) | Production |
-| Deployed | automatically, on every push to `main` | after a manual approval in Jenkins |
+| Deployed | `deploy.yml -l dev` (by hand) | `deploy.yml -l prod` (by hand) |
 | URL | `http://<dev-elastic-ip>/` | `http://<prod-elastic-ip>/` |
 
-```
-GitHub push ──webhook──▶ Jenkins (dev EC2)
-                          ├─ dotnet build + test        (in the .NET 8 SDK container)
-                          ├─ docker compose build/push  ──▶ Docker Hub  <user>/inventory-*:<build>-<sha>
-                          ├─ ansible deploy.yml -l dev  ──▶ k3s on dev   (local)
-                          ├─ input: approve prod
-                          └─ ansible deploy.yml -l prod ──▶ k3s on prod  (SSH, private IP)
-```
 
 | Path | What it is |
 | --- | --- |
@@ -135,17 +223,10 @@ ssh -i ~/.ssh/inventory-key.pem ubuntu@<prod-ip> 'kubectl get nodes'
    payload URL `http://<dev-elastic-ip>:8080/github-webhook/` (trailing slash), content type
    `application/json`, *Just the push event*.
 
-## 4. First deployment
+## 4. Deploying to k3s (by hand)
 
-A push to `main` builds, tests and pushes `<build>-<sha>` (and `latest`), then stops: the deploy stages
-are off unless the build's `DEPLOY` parameter is ticked. Once k3s and the credentials above are in place,
-use *Build with Parameters* → tick **DEPLOY**. It deploys dev, then waits on **Approve Prod**. To deploy on
-every push, change `DEPLOY`'s `defaultValue` to `true` in the [Jenkinsfile](../Jenkinsfile).
-
-> In a Multibranch job, *Build with Parameters* appears only after the branch has run once with this
-> Jenkinsfile (Jenkins learns the parameters from that run).
-
-To deploy a tag by hand from WSL instead:
+The Jenkinsfile deploys with Docker Compose (top of this page), not with this playbook. Run it from WSL
+with any tag Jenkins pushed:
 
 ```bash
 ansible-playbook deploy.yml -l dev  -e image_tag=<tag> --ask-vault-pass --private-key ~/.ssh/inventory-key.pem
@@ -157,8 +238,7 @@ The playbook creates the `inventory` namespace and the `inventory-secrets` Secre
 `/sign-in` answers. Sign in with `manager`, `clerk` or `viewer` and the environment's
 `vault_seed_user_password`.
 
-**Rollback** = deploy an older tag: re-run *Deploy Prod* of an older Jenkins build (*Replay*), or
-`deploy.yml -e image_tag=<older tag>`.
+**Rollback** = deploy an older tag: `deploy.yml -e image_tag=<older tag>`.
 
 ## 5. Day-to-day
 

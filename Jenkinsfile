@@ -1,14 +1,14 @@
-// CI/CD for InventorySystem. Runs on the Jenkins installed on the dev EC2 (infra/ansible, role `jenkins`).
+// CI/CD for InventorySystem. Runs on the Jenkins installed on the dev EC2.
 //
-//   build + test -> docker build -> push to Docker Hub -> deploy dev -> approve -> deploy prod
+//   build + test -> docker build -> push to Docker Hub -> deploy dev (docker compose) -> smoke test
 //
 // Jenkins credentials used (Manage Jenkins -> Credentials):
 //   dockerhub-credentials  Username with password  Docker Hub user + access token
-//   ansible-vault-pass     Secret file             the password of group_vars/*/vault.yml
-//   prod-ssh-key           SSH username with key   user `ubuntu` + the EC2 key pair's .pem
+//   inventory-dev-env      Secret file             the dev server's .env (see .env.example)
 //
-// Pushing images only happens on `main`; other branches stop after Docker Build. Deploying also needs the
-// DEPLOY parameter (off by default), so a plain push to main ends after Docker Push.
+// Other branches stop after Docker Build. On `main` the images are pushed, then the dev stack in
+// /opt/inventory on this same server is updated to the new tag with docker compose and health-checked.
+// Prod is not deployed by this pipeline yet (docs/deployment.md).
 
 pipeline {
     agent any
@@ -27,11 +27,6 @@ pipeline {
     parameters {
         booleanParam(name: 'PUSH_IMAGES', defaultValue: false,
                      description: 'Push images to Docker Hub even when not building main (no deploy).')
-        // Off by default: a push to main builds, tests and pushes the images, then stops. Deploying needs
-        // k3s on the servers and the ansible-vault-pass / prod-ssh-key credentials (docs/deployment.md).
-        // Change defaultValue to true once that is in place, so every push to main deploys again.
-        booleanParam(name: 'DEPLOY', defaultValue: false,
-                     description: 'On main: deploy the pushed images to dev, then ask before deploying to prod.')
     }
 
     environment {
@@ -41,7 +36,11 @@ pipeline {
         DOTNET_CLI_HOME             = "${WORKSPACE}/.dotnet"
         NUGET_PACKAGES              = "${WORKSPACE}/.nuget/packages"
         DOCKERHUB_CREDENTIALS_ID    = 'dockerhub-credentials'
-        ANSIBLE_FORCE_COLOR         = 'true'
+        // Where the dev stack lives on this server (one-time: sudo mkdir /opt/inventory &&
+        // sudo chown jenkins: /opt/inventory). A fixed project name keeps the containers and volumes
+        // the same whichever folder compose is run from.
+        DEPLOY_DIR                  = '/opt/inventory'
+        COMPOSE_PROJECT_NAME        = 'inventory'
     }
 
     stages {
@@ -145,80 +144,82 @@ pipeline {
             }
         }
 
-        // Jenkins runs on the dev EC2, so dev is deployed through a local connection as the jenkins user
-        // (the `k3s` role gave it a kubeconfig).
+        // Jenkins runs on the dev EC2 itself, so deploying dev is just docker compose on this machine:
+        // copy the compose file, the monitoring config and the .env to DEPLOY_DIR, pin the tag that was
+        // just pushed, and let compose recreate only the containers whose image changed.
         stage('Deploy Dev') {
             when {
-                allOf {
-                    branch 'main'
-                    expression { return params.DEPLOY }
-                }
+                branch 'main'
             }
             options {
-                timeout(time: 20, unit: 'MINUTES')
+                timeout(time: 15, unit: 'MINUTES')
             }
             steps {
-                withCredentials([file(credentialsId: 'ansible-vault-pass', variable: 'VAULT_PASS_FILE')]) {
-                    dir('infra/ansible') {
-                        sh '''
-                            ansible-playbook deploy.yml \
-                                --limit dev \
-                                --connection local \
-                                --vault-password-file "$VAULT_PASS_FILE" \
-                                -e image_tag="$IMAGE_TAG"
-                        '''
-                    }
+                withCredentials([file(credentialsId: 'inventory-dev-env', variable: 'ENV_FILE')]) {
+                    sh '''
+                        set -eu
+                        mkdir -p "$DEPLOY_DIR"
+                        cp docker-compose.yml "$DEPLOY_DIR/"
+                        rm -rf "$DEPLOY_DIR/monitoring"
+                        cp -r monitoring "$DEPLOY_DIR/"
+
+                        # The .env from Jenkins, with IMAGE_TAG pinned to this build, so a later
+                        # `docker compose up -d` run by hand in DEPLOY_DIR keeps the same version.
+                        grep -v '^IMAGE_TAG=' "$ENV_FILE" > "$DEPLOY_DIR/.env" || true
+                        echo "IMAGE_TAG=$IMAGE_TAG" >> "$DEPLOY_DIR/.env"
+                        chmod 600 "$DEPLOY_DIR/.env"
+
+                        cd "$DEPLOY_DIR"
+                        # The app images were built on this host, so nothing has to be pulled for them;
+                        # SQL Server, RabbitMQ and the monitoring images are pulled the first time only.
+                        docker compose up -d --no-build --remove-orphans
+                        docker compose ps
+                    '''
                 }
             }
         }
 
-        stage('Approve Prod') {
+        // Fails the build if any app does not answer within ~2.5 minutes (SQL Server needs a while on
+        // first start). Then shows the container states and the last log lines of the broken one.
+        stage('Smoke Test') {
             when {
-                allOf {
-                    branch 'main'
-                    expression { return params.DEPLOY }
-                }
+                branch 'main'
             }
             options {
-                timeout(time: 1, unit: 'DAYS')
+                timeout(time: 10, unit: 'MINUTES')
             }
             steps {
-                input message: "Deploy ${env.IMAGE_TAG} to production?", ok: 'Deploy to prod'
+                sh '''
+                    check() {
+                        name=$1
+                        url=$2
+                        for i in $(seq 1 30); do
+                            if curl -fsS -o /dev/null --max-time 5 "$url"; then
+                                echo "OK    $name  $url"
+                                return 0
+                            fi
+                            sleep 5
+                        done
+                        echo "FAIL  $name  $url"
+                        cd "$DEPLOY_DIR" && docker compose ps && docker compose logs --tail 50 "$name"
+                        return 1
+                    }
+
+                    failed=0
+                    check product-api   http://localhost:5251/health  || failed=1
+                    check identity-api  http://localhost:5402/health  || failed=1
+                    check inventory-api http://localhost:5102/health  || failed=1
+                    check alert-api     http://localhost:5212/health  || failed=1
+                    check reporting-api http://localhost:5312/health  || failed=1
+                    check console       http://localhost:5159/sign-in || failed=1
+                    exit $failed
+                '''
             }
         }
 
-        // Prod is reached over SSH on its private IP: the prod security group only lets the dev EC2's
-        // security group in, and such rules only match traffic over private addresses.
-        stage('Deploy Prod') {
-            when {
-                allOf {
-                    branch 'main'
-                    expression { return params.DEPLOY }
-                }
-            }
-            options {
-                timeout(time: 20, unit: 'MINUTES')
-            }
-            steps {
-                withCredentials([
-                    file(credentialsId: 'ansible-vault-pass', variable: 'VAULT_PASS_FILE'),
-                    sshUserPrivateKey(credentialsId: 'prod-ssh-key', keyFileVariable: 'SSH_KEY',
-                                      usernameVariable: 'SSH_USER')
-                ]) {
-                    dir('infra/ansible') {
-                        sh '''
-                            ansible-playbook deploy.yml \
-                                --limit prod \
-                                --user "$SSH_USER" \
-                                --private-key "$SSH_KEY" \
-                                --vault-password-file "$VAULT_PASS_FILE" \
-                                -e 'ansible_host={{ private_ip }}' \
-                                -e image_tag="$IMAGE_TAG"
-                        '''
-                    }
-                }
-            }
-        }
+        // Prod (later): add an `input` approval stage, then a Deploy Prod stage that copies the same
+        // files plus a prod .env to the prod server over SSH (SSH Agent plugin) and runs the same
+        // `docker compose up -d --no-build` there. See docs/deployment.md.
     }
 
     post {

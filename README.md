@@ -18,6 +18,7 @@
 1. [Project Name](#1-project-name)
 2. [Project Idea](#2-project-idea)
 3. [Instructor](#3-instructor)
+4. [Architecture](#4-architecture)
 5. [Roles & Responsibilities](#4-roles--responsibilities)
 6. [Work Plan](#5-work-plan)
 7. [Key Performance Indicators (KPIs)](#6-key-performance-indicators-kpis)
@@ -203,7 +204,7 @@ All source code, infrastructure-as-code, documentation, and presentation files a
 | **🐳 Docker Configuration** | Per-app `Dockerfile` (beside each project in [`src/`](src/)), [`docker-compose.yml`](docker-compose.yml), [`.env.example`](.env.example) | Per-service multi-stage container builds and 11-container local stack (SQL Server + RabbitMQ + 6 Apps + Monitoring). |
 | **☸️ Kubernetes Manifests (`Kustomize`)** | [`k8s/base/`](k8s/base/) & [`k8s/overlays/`](k8s/overlays/) | Base manifests + `local` (Docker Desktop / Nginx), `dev`, and `prod` (AWS k3s / Traefik) overlays. |
 | **⚙️ Ansible Automation & Vault** | [`infra/ansible/`](infra/ansible/) | `site.yml` (EC2 provisioning: Swap, Docker, Jenkins, k3s) & `deploy.yml` (zero-downtime Kustomize release rollout). |
-| **🔁 CI/CD Pipeline** | [`Jenkinsfile`](Jenkinsfile) | Automated Restore → Build → Test (`.trx`) → Docker Build/Push → Ansible Dev Deploy → Manual Approval → Prod Deploy. |
+| **🔁 CI/CD Pipeline** | [`Jenkinsfile`](Jenkinsfile) | Automated Restore → Build → Test (`.trx`) → Docker Build/Push → Dev Deploy (Docker Compose) → Smoke Test (`/health`). |
 | **📈 Grafana & Prometheus Stack** | [`monitoring/`](monitoring/) | Auto-provisioned Prometheus datasource, Blackbox HTTP/TCP probes, and 14-panel `inventory-overview.json` Grafana dashboard. |
 | **📚 Engineering Guides** | [`docs/`](docs/) | Detailed guides: [`architecture.md`](docs/architecture.md), [`development.md`](docs/development.md), [`deployment.md`](docs/deployment.md), [`api.md`](docs/api.md), [`web-ui.md`](docs/web-ui.md). |
 
