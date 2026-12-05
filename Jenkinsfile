@@ -1,18 +1,3 @@
-// CI/CD for InventorySystem. Runs on the Jenkins installed on the dev EC2.
-//
-//   build + test -> docker build -> push to Docker Hub -> deploy dev (docker compose) -> smoke test
-//     -> approve -> deploy prod (kubectl apply -k on k3s) -> smoke test prod
-//
-// Jenkins credentials used (Manage Jenkins -> Credentials):
-//   dockerhub-credentials   Username with password  Docker Hub user + access token
-//   inventory-dev-env       Secret file             the dev server's .env (see .env.example)
-//   prod-kubeconfig         Secret file             kubeconfig of the prod k3s cluster (private IP)
-//   inventory-prod-secrets  Secret file             KEY=VALUE lines for the inventory-secrets Secret
-//
-// Other branches stop after Docker Build. On `main` the images are pushed, then the dev stack in
-// /opt/inventory on this same server is updated to the new tag with docker compose and health-checked.
-// Prod waits for a manual approval. Setup: docs/deployment.md.
-
 pipeline {
     agent any
 
@@ -22,7 +7,7 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
-    // Start a build when GitHub sends a push webhook (GitHub plugin; webhook URL: <jenkins>/github-webhook/).
+    // Start a build when GitHub sends a push webhook.
     triggers {
         githubPush()
     }
@@ -39,13 +24,8 @@ pipeline {
         DOTNET_CLI_HOME             = "${WORKSPACE}/.dotnet"
         NUGET_PACKAGES              = "${WORKSPACE}/.nuget/packages"
         DOCKERHUB_CREDENTIALS_ID    = 'dockerhub-credentials'
-        // Where the dev stack lives on this server (one-time: sudo mkdir /opt/inventory &&
-        // sudo chown jenkins: /opt/inventory). A fixed project name keeps the containers and volumes
-        // the same whichever folder compose is run from.
         DEPLOY_DIR                  = '/InventoryPublish'
         COMPOSE_PROJECT_NAME        = 'inventory'
-        // The image names the k8s/base manifests use; Deploy Prod points each at Docker Hub + this tag.
-        // Public HTTPS hostname of prod (same as the host in k8s/overlays/prod/kustomization.yaml).
         PROD_DOMAIN                 = 'inventorysystem.ahmed-hassan.site'
         APP_IMAGES                  ='inventory-product-api inventory-identity-api inventory-inventory-api inventory-alert-api inventory-reporting-api inventory-console'
     }
@@ -66,10 +46,6 @@ pipeline {
             options {
                 timeout(time: 30, unit: 'MINUTES')
             }
-            // Runs on the Jenkins host with the .NET 8 SDK installed there (`sudo apt install dotnet-sdk-8.0`).
-            // Running the SDK in a `docker { image 'mcr.microsoft.com/dotnet/sdk:8.0' }` agent fails: Jenkins
-            // starts that container as the jenkins uid, and the CLI's first run then cannot create its
-            // 'NuGet-Migrations' named mutex (IOException), even with a fresh /tmp.
             stages {
                 stage('Restore') {
                     steps {
@@ -144,16 +120,12 @@ pipeline {
             post {
                 always {
                     sh 'docker logout || true'
-                    // The dev EC2 has a 30 GB disk: drop old build layers and untagged images.
                     sh 'docker image prune -f --filter "until=72h" || true'
                     sh 'docker builder prune -f --filter "until=72h" || true'
                 }
             }
         }
 
-        // Jenkins runs on the dev EC2 itself, so deploying dev is just docker compose on this machine:
-        // copy the compose file, the monitoring config and the .env to DEPLOY_DIR, pin the tag that was
-        // just pushed, and let compose recreate only the containers whose image changed.
         stage('Deploy Dev') {
             when {
                 branch 'main'
@@ -186,8 +158,6 @@ pipeline {
             }
         }
 
-        // Fails the build if any app does not answer within ~2.5 minutes (SQL Server needs a while on
-        // first start). Then shows the container states and the last log lines of the broken one.
         stage('Smoke Test') {
             when {
                 branch 'main'
@@ -224,9 +194,6 @@ pipeline {
             }
         }
 
-        // A person has to click "Deploy to prod" on the build page. Nobody answering within 30 minutes
-        // (or clicking Abort) skips prod and the build still ends green; the wait is kept short because
-        // builds don't run concurrently, so a waiting build holds up the next push.
         stage('Approve Prod') {
             when {
                 branch 'main'
@@ -246,8 +213,6 @@ pipeline {
             }
         }
 
-        // Prod is a single-node k3s cluster on its own EC2. kubectl here talks to its API (port 6443,
-        // private IP, opened only to the dev security group) with the kubeconfig credential.
         stage('Deploy Prod') {
             when {
                 allOf {
@@ -346,7 +311,6 @@ pipeline {
             }
         }
 
-        // The console's sign-in page must answer through k3s' Traefik ingress (port 80 on the prod node).
         stage('Smoke Test Prod') {
             when {
                 allOf {
