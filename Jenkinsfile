@@ -39,7 +39,7 @@ pipeline {
         // Where the dev stack lives on this server (one-time: sudo mkdir /opt/inventory &&
         // sudo chown jenkins: /opt/inventory). A fixed project name keeps the containers and volumes
         // the same whichever folder compose is run from.
-        DEPLOY_DIR                  = '/opt/inventory'
+        DEPLOY_DIR                  = '/InventoryPublish'
         COMPOSE_PROJECT_NAME        = 'inventory'
     }
 
