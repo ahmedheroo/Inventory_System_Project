@@ -54,16 +54,10 @@ pipeline {
             options {
                 timeout(time: 30, unit: 'MINUTES')
             }
-            agent {
-                docker {
-                    image 'mcr.microsoft.com/dotnet/sdk:8.0'
-                    // The SDK image already ran `dotnet` as root while it was built, leaving a root-owned
-                    // /tmp/.dotnet. Jenkins runs the container as the jenkins uid, which then cannot create
-                    // the CLI's 'NuGet-Migrations' named mutex there. A fresh tmpfs /tmp avoids that.
-                    args '--tmpfs /tmp:exec,mode=1777'
-                    reuseNode true
-                }
-            }
+            // Runs on the Jenkins host with the .NET 8 SDK installed there (`sudo apt install dotnet-sdk-8.0`).
+            // Running the SDK in a `docker { image 'mcr.microsoft.com/dotnet/sdk:8.0' }` agent fails: Jenkins
+            // starts that container as the jenkins uid, and the CLI's first run then cannot create its
+            // 'NuGet-Migrations' named mutex (IOException), even with a fresh /tmp.
             stages {
                 stage('Restore') {
                     steps {
