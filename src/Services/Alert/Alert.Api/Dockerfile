@@ -1,16 +1,7 @@
-# syntax=docker/dockerfile:1
-# Alert service: consumes stock events into low-stock alerts (AlertDb).
-#
-# Build from the repository root (the project references code outside its own folder):
-#   docker build -f src/Services/Alert/Alert.Api/Dockerfile -t inventory-alert-api .
-#
-# Listens on 8080 inside the container; docker compose publishes it on host port 5212.
-
 # -- build
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Project files first, so the restore layer is reused until a dependency changes.
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/InventorySystem.BuildingBlocks.Contracts.csproj src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/InventorySystem.BuildingBlocks.Messaging.csproj src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/
 COPY src/Services/Alert/Alert.Api/Alert.Api.csproj                       src/Services/Alert/Alert.Api/
@@ -19,7 +10,6 @@ COPY src/Services/Alert/Alert.Domain/Alert.Domain.csproj                 src/Ser
 COPY src/Services/Alert/Alert.Infrastructure/Alert.Infrastructure.csproj src/Services/Alert/Alert.Infrastructure/
 RUN dotnet restore src/Services/Alert/Alert.Api/Alert.Api.csproj
 
-# Then only the sources this app is built from.
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/ src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/ src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/
 COPY src/Services/Alert/ src/Services/Alert/

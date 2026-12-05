@@ -1,23 +1,13 @@
-# syntax=docker/dockerfile:1
-# Product service: products, categories and warehouses (ProductDb).
-#
-# Build from the repository root (the project references code outside its own folder):
-#   docker build -f src/Services/Product/Product.Api/Dockerfile -t inventory-product-api .
-#
-# Listens on 8080 inside the container; docker compose publishes it on host port 5251.
-
 # -- build
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Project files first, so the restore layer is reused until a dependency changes.
 COPY src/Services/Product/Product.Api/Product.Api.csproj                       src/Services/Product/Product.Api/
 COPY src/Services/Product/Product.Application/Product.Application.csproj       src/Services/Product/Product.Application/
 COPY src/Services/Product/Product.Domain/Product.Domain.csproj                 src/Services/Product/Product.Domain/
 COPY src/Services/Product/Product.Infrastructure/Product.Infrastructure.csproj src/Services/Product/Product.Infrastructure/
 RUN dotnet restore src/Services/Product/Product.Api/Product.Api.csproj
 
-# Then only the sources this app is built from.
 COPY src/Services/Product/ src/Services/Product/
 RUN dotnet publish src/Services/Product/Product.Api/Product.Api.csproj \
         --configuration Release \

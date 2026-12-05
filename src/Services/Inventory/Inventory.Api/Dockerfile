@@ -1,16 +1,7 @@
-# syntax=docker/dockerfile:1
-# Inventory service: stock levels, the stock ledger, the outbox and the /hubs/stock SignalR hub (InventoryDb).
-#
-# Build from the repository root (the project references code outside its own folder):
-#   docker build -f src/Services/Inventory/Inventory.Api/Dockerfile -t inventory-inventory-api .
-#
-# Listens on 8080 inside the container; docker compose publishes it on host port 5102.
-
 # -- build
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Project files first, so the restore layer is reused until a dependency changes.
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/InventorySystem.BuildingBlocks.Contracts.csproj src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/InventorySystem.BuildingBlocks.Messaging.csproj src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Security/InventorySystem.BuildingBlocks.Security.csproj   src/BuildingBlocks/InventorySystem.BuildingBlocks.Security/
@@ -20,7 +11,6 @@ COPY src/Services/Inventory/Inventory.Domain/Inventory.Domain.csproj            
 COPY src/Services/Inventory/Inventory.Infrastructure/Inventory.Infrastructure.csproj src/Services/Inventory/Inventory.Infrastructure/
 RUN dotnet restore src/Services/Inventory/Inventory.Api/Inventory.Api.csproj
 
-# Then only the sources this app is built from.
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/ src/BuildingBlocks/InventorySystem.BuildingBlocks.Contracts/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/ src/BuildingBlocks/InventorySystem.BuildingBlocks.Messaging/
 COPY src/BuildingBlocks/InventorySystem.BuildingBlocks.Security/  src/BuildingBlocks/InventorySystem.BuildingBlocks.Security/

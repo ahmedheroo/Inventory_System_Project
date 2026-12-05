@@ -284,11 +284,43 @@ pipeline {
                         } > k8s/release/kustomization.yaml
                         cat k8s/release/kustomization.yaml
 
-                        # Namespace and the inventory-secrets Secret (from the KEY=VALUE credential file)
-                        # first, so the pods find their secret when they start.
+                        # The KEY=VALUE credential file, minus a Windows BOM and CRLF line endings (a file
+                        # saved in Notepad would otherwise put a hidden \\r at the end of every password).
+                        SECRETS_FILE="$WORKSPACE/.prod-secrets.env"
+                        trap 'rm -f "$SECRETS_FILE"' EXIT
+                        sed -e '1s/^\\xEF\\xBB\\xBF//' -e 's/\\r$//' "$PROD_SECRETS" > "$SECRETS_FILE"
+
+                        # Fail now, with a clear message, rather than with pods stuck in
+                        # CreateContainerConfigError: every key the manifests read must be there.
+                        missing=''
+                        for k in MSSQL_SA_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD JWT_SIGNING_KEY \
+                                 SEED_USER_PASSWORD SEED_SERVICE_SECRET GRAFANA_ADMIN_PASSWORD; do
+                            grep -q "^$k=." "$SECRETS_FILE" || missing="$missing $k"
+                        done
+                        if [ -n "$missing" ]; then
+                            echo "inventory-prod-secrets is missing (or has an empty value for):$missing"
+                            echo "Each line must be KEY=VALUE: no spaces around '=', no quotes."
+                            exit 1
+                        fi
+
+                        # The same rules the apps enforce at startup (JwtOptions, PasswordHasher), so a bad
+                        # value fails here instead of as a CrashLoopBackOff after a 5-minute rollout wait.
+                        val() { sed -n "s/^$1=//p" "$SECRETS_FILE" | head -n 1; }
+                        bad=''
+                        [ "$(val JWT_SIGNING_KEY | wc -m)" -gt 32 ] || bad="$bad JWT_SIGNING_KEY(min 32 chars)"
+                        [ "$(val JWT_SIGNING_KEY)" != 'inventory-development-signing-key-32-bytes-long' ] \\
+                            || bad="$bad JWT_SIGNING_KEY(is the published development key)"
+                        [ "$(val SEED_USER_PASSWORD | wc -m)" -gt 12 ] || bad="$bad SEED_USER_PASSWORD(min 12 chars)"
+                        [ "$(val SEED_SERVICE_SECRET | wc -m)" -gt 12 ] || bad="$bad SEED_SERVICE_SECRET(min 12 chars)"
+                        if [ -n "$bad" ]; then
+                            echo "inventory-prod-secrets has values the services will refuse:$bad"
+                            exit 1
+                        fi
+
+                        # Namespace and the inventory-secrets Secret first, so the pods find it when they start.
                         kubectl create namespace inventory --dry-run=client -o yaml | kubectl apply -f -
                         kubectl -n inventory create secret generic inventory-secrets \
-                            --from-env-file="$PROD_SECRETS" --dry-run=client -o yaml | kubectl apply -f -
+                            --from-env-file="$SECRETS_FILE" --dry-run=client -o yaml | kubectl apply -f -
 
                         kubectl apply -k k8s/release
 
