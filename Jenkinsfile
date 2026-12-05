@@ -45,7 +45,9 @@ pipeline {
         DEPLOY_DIR                  = '/InventoryPublish'
         COMPOSE_PROJECT_NAME        = 'inventory'
         // The image names the k8s/base manifests use; Deploy Prod points each at Docker Hub + this tag.
-        APP_IMAGES                  = 'inventory-product-api inventory-identity-api inventory-inventory-api inventory-alert-api inventory-reporting-api inventory-console'
+        // Public HTTPS hostname of prod (same as the host in k8s/overlays/prod/kustomization.yaml).
+        PROD_DOMAIN                 = 'inventorysystem.ahmed-hassan.site'
+        APP_IMAGES                  ='inventory-product-api inventory-identity-api inventory-inventory-api inventory-alert-api inventory-reporting-api inventory-console'
     }
 
     stages {
@@ -359,18 +361,33 @@ pipeline {
                 withCredentials([file(credentialsId: 'prod-kubeconfig', variable: 'KUBECONFIG')]) {
                     sh '''
                         # The prod host is the one in the kubeconfig's server URL (https://<ip>:6443).
+                        # The ingress only answers for PROD_DOMAIN, so curl sends that name but connects to
+                        # the private IP (--resolve). -k: this checks the app; the certificate is checked below.
                         host=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' \
                                | sed -E 's#^https?://([^:/]+).*#\\1#')
+                        url="https://$PROD_DOMAIN/sign-in"
+                        ok=''
                         for i in $(seq 1 30); do
-                            if curl -fsS -o /dev/null --max-time 5 "http://$host/sign-in"; then
-                                echo "OK    prod console  http://$host/sign-in"
-                                exit 0
+                            if curl -fsS -k -o /dev/null --max-time 5 --resolve "$PROD_DOMAIN:443:$host" "$url"; then
+                                ok=1
+                                break
                             fi
                             sleep 5
                         done
-                        echo "FAIL  prod console  http://$host/sign-in"
-                        kubectl -n inventory get pods
-                        exit 1
+                        if [ -z "$ok" ]; then
+                            echo "FAIL  prod console  $url (via $host)"
+                            kubectl -n inventory get pods,ingress,certificate || true
+                            exit 1
+                        fi
+                        echo "OK    prod console  $url (via $host)"
+
+                        # Not fatal: the first deploy can finish before Let's Encrypt has issued the certificate.
+                        if kubectl -n inventory wait --for=condition=Ready certificate/console-tls --timeout=120s; then
+                            echo "OK    TLS certificate console-tls is issued"
+                        else
+                            echo "WARN  TLS certificate console-tls is not ready yet:"
+                            kubectl -n inventory describe certificate console-tls | tail -n 15 || true
+                        fi
                     '''
                 }
             }

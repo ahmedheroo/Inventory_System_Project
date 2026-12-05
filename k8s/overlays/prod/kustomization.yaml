@@ -1,10 +1,17 @@
-# Production environment (prod EC2). Production seeds no sample data and refuses the published JWT key,
-# so the vault for prod must hold a real 32+ character JWT_SIGNING_KEY and its own seed secrets.
-# The image tag is pinned by the release kustomization the Ansible `deploy` role generates.
+# Production environment (prod EC2, k3s). Production seeds no sample data and refuses the published JWT
+# key, so the inventory-secrets Secret (Jenkins credential inventory-prod-secrets) must hold a real 32+
+# character JWT_SIGNING_KEY and its own seed secrets. Jenkins pins the image tag with a generated
+# overlay on top of this one (k8s/release).
+#
+# HTTPS: the console is served only on PROD_DOMAIN below, with a Let's Encrypt certificate issued and
+# renewed by cert-manager, and plain HTTP redirected to HTTPS. cert-manager must be installed in the
+# cluster before this overlay is applied (docs/deployment.md).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+  - cluster-issuer.yaml
+  - redirect-https.yaml
 labels:
   - pairs:
       app.kubernetes.io/environment: prod
@@ -16,3 +23,41 @@ patches:
       - op: replace
         path: /data/ASPNETCORE_ENVIRONMENT
         value: Production
+  # The public hostname. Changing the domain means changing it here (twice) and PROD_DOMAIN in the
+  # Jenkinsfile; the DNS A record must point at the prod Elastic IP first.
+  - target:
+      kind: Ingress
+      name: console
+    patch: |-
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1cluster-issuer
+        value: letsencrypt-prod
+      - op: add
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.middlewares
+        value: inventory-redirect-https@kubernetescrd
+      - op: add
+        path: /spec/tls
+        value:
+          - hosts:
+              - inventorysystem.ahmed-hassan.site
+            secretName: console-tls
+      - op: add
+        path: /spec/rules/0/host
+        value: inventorysystem.ahmed-hassan.site
+  # Grafana builds absolute links and redirects from its root URL: give it the public HTTPS address.
+  - target:
+      kind: Deployment
+      name: grafana
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: grafana
+      spec:
+        template:
+          spec:
+            containers:
+              - name: grafana
+                env:
+                  - name: GF_SERVER_ROOT_URL
+                    value: https://inventorysystem.ahmed-hassan.site/grafana/

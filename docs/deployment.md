@@ -105,7 +105,8 @@ deploys to it with `kubectl` after someone approves the build. It uses the manif
   | Port | From | Why |
   | --- | --- | --- |
   | 22 | *My IP* | SSH |
-  | 80 | `0.0.0.0/0` (or *My IP*) | the console, through k3s' Traefik ingress |
+  | 80 | `0.0.0.0/0` | redirect to HTTPS, and Let's Encrypt's HTTP-01 check (must stay open) |
+  | 443 | `0.0.0.0/0` (or *My IP*) | the console and Grafana over HTTPS, through k3s' Traefik ingress |
   | 6443 | the security group **`inventory-dev`** | Jenkins → Kubernetes API (private IP only) |
 
   Never open 6443 to the internet, and never open 1433, 5672 or 15672.
@@ -161,6 +162,50 @@ development JWT key.
 **6. Docker Hub**: the `inventory-*` repositories must be **public**, because the cluster pulls them
 without a login.
 
+**7. Domain and HTTPS**
+
+Prod is served at **`https://inventorysystem.ahmed-hassan.site`**. cert-manager gets the certificate
+from Let's Encrypt and renews it automatically. The hostname is written in
+[`k8s/overlays/prod/kustomization.yaml`](../k8s/overlays/prod/kustomization.yaml) (twice) and as
+`PROD_DOMAIN` in the [Jenkinsfile](../Jenkinsfile); change all three to use another domain.
+
+1. DNS (Namecheap → *Advanced DNS*): an **A record**, host `inventorysystem`, value = the prod
+   Elastic IP. Check that public DNS has it:
+   `nslookup inventorysystem.ahmed-hassan.site 8.8.8.8`.
+2. Security group `inventory-prod`: inbound **443** from `0.0.0.0/0`. Port 80 must stay open: Let's
+   Encrypt validates over it, and visitors are redirected from it to HTTPS.
+3. Install cert-manager on prod, once:
+
+   ```bash
+   sudo k3s kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+   sudo k3s kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=180s
+   ```
+
+   Any current release from the [releases page](https://github.com/cert-manager/cert-manager/releases)
+   works. Until cert-manager is installed, *Deploy Prod* fails with
+   `no matches for kind "ClusterIssuer"`.
+
+What the overlay adds:
+- a `ClusterIssuer` named `letsencrypt-prod`;
+- the hostname, plus a `tls` section (Secret `console-tls`), on the console Ingress;
+- a Traefik `Middleware` that redirects HTTP to HTTPS;
+- Grafana's public root URL.
+
+The first certificate usually arrives within a minute or two of the deploy. Check it with:
+
+```bash
+sudo k3s kubectl -n inventory get certificate                  # READY = True
+sudo k3s kubectl -n inventory describe certificate console-tls  # events, if not ready
+```
+
+If it stays not ready:
+- DNS doesn't point at the prod Elastic IP yet;
+- port 80 is closed;
+- the name in the overlay doesn't match the DNS record.
+
+Let's Encrypt limits failed attempts. While debugging, you can switch the issuer's `server` to the
+staging URL (see the comment in `cluster-issuer.yaml`).
+
 ### What happens on every push to `main`
 
 After the dev smoke test, the build pauses on **Approve Prod**. Open the build (or the *Stage View*) and
@@ -175,10 +220,12 @@ click **Deploy to prod**.
 3. runs `kubectl apply -k k8s/release` and waits for every StatefulSet and Deployment to finish rolling
    out. On failure the log shows the pods and the latest events.
 
-**Smoke Test Prod** waits for `http://<prod-private-ip>/sign-in` to answer through the ingress.
+**Smoke Test Prod** waits for `https://inventorysystem.ahmed-hassan.site/sign-in` to answer through the
+ingress; it connects to the private IP using `curl --resolve`. It then reports whether the TLS
+certificate is ready. A certificate that is not ready yet is only a warning, not a failure.
 
-Then open `http://<prod-elastic-ip>/`, and sign in with `SEED_USER_PASSWORD`. Grafana is at
-`/grafana`.
+Then open `https://inventorysystem.ahmed-hassan.site/`, and sign in with `SEED_USER_PASSWORD`. Grafana
+is at `/grafana`.
 
 ### Day-to-day on prod
 
